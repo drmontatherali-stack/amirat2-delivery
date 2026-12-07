@@ -628,6 +628,19 @@ button.crow.open{background:color-mix(in srgb,var(--brand) 9%,transparent);borde
 @keyframes rsin{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
 @media (prefers-reduced-motion:reduce){.rsstats .card,.rstbl tbody tr{animation:none}}
 </style>
+<script>
+(function(){
+  var u = navigator.userAgent || '';
+  var isWin = /Windows NT/i.test(u) && !/Android|iPad|iPhone|iPod|Mobile/i.test(u);
+  if (isWin) return;
+  document.addEventListener('DOMContentLoaded', function(){
+    var o = document.createElement('div');
+    o.setAttribute('style','position:fixed;inset:0;z-index:2147483647;background:#060A18;color:#fff;display:flex;align-items:center;justify-content:center;padding:24px;text-align:center;font:700 22px Tahoma,Arial,sans-serif;direction:rtl');
+    o.textContent = 'هذا النظام يعمل على اجهزة الوندوز فقط';
+    document.body.appendChild(o);
+  });
+})();
+</script>
 </head>
 <body>
 <div id="login" class="hidden"></div>
