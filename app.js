@@ -148,13 +148,49 @@ function D() { return S.db || {}; }
 var MEMO = {}, MEMO_T = 0;
 function bump() { MEMO = {}; MEMO_T = Date.now(); }
 function memo(k, f) { if (Date.now() - MEMO_T > 60000) bump(); var v = MEMO[k]; if (v === undefined) v = MEMO[k] = f(); return v; }
-// الجهوزية: المصدر الوحيد هو الشيت الأسبوعي (readiness.json) — الدور بدون حالة بالشيت تبقى فاضية
+// الجهوزية: المصدر الوحيد هو الشيت الأسبوعي — يتقرأ مباشرة من الرابط المنشور (بدون رفع ملف)، واحتياطياً readiness.json
+var SHEET_CSV_URL = 'https://docs.google.com/spreadsheets/d/e/2PACX-1vR-i0UZgy0e04HVijl7Pmc1l47pxcQlgLzl1H_-2ifnSU_GEBzf2OtwVah8hl5wBjHzN51r6e_D_FUG/pub?output=csv';
 var SHEET_RDY = null, SHEET_AT = null;
+function csvRows(text) {
+  var rows = [], row = [], f = '', q = false;
+  for (var i = 0; i < text.length; i++) {
+    var c = text[i];
+    if (q) { if (c === '"') { if (text[i + 1] === '"') { f += '"'; i++; } else q = false; } else f += c; }
+    else if (c === '"') q = true;
+    else if (c === ',') { row.push(f); f = ''; }
+    else if (c === '\n') { row.push(f); rows.push(row); row = []; f = ''; }
+    else if (c !== '\r') f += c;
+  }
+  if (f.length || row.length) { row.push(f); rows.push(row); }
+  return rows;
+}
+function parseWeeklyCsv(text) {
+  var m = {}, sector = null, contractor = null, CODE = /^(VIP\s*\d+|[A-Z]\d+)\.\d+$/;
+  csvRows(text).forEach(function (r) {
+    r = (r.concat(['', '', '', '', '', '', '', '', '', '', '', ''])).slice(0, 12).map(function (x) { return String(x).trim(); });
+    var c0 = r[0], c3 = r[3], c4 = r[4];
+    if (c0.indexOf('القطاع') === 0 || c0.indexOf('دور VIP') === 0) { sector = c0; contractor = null; return; }
+    if (c3 && c3 !== 'المقاول' && c3 !== 'المجموع' && /^\d+$/.test(c4)) contractor = c3;
+    var code = r[7];
+    if (code && CODE.test(code)) {
+      var k = normH(code.replace(/\s/g, ''));
+      if (r[11] === 'جاهز') m[k] = true; else if (r[11] === 'غير جاهز') m[k] = false;
+    }
+  });
+  return m;
+}
 function loadSheetReady() {
-  return fetch('readiness.json?t=' + Date.now(), { cache: 'no-store' }).then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }).then(function (d) {
-    var m = {}; (d.units || []).forEach(function (u) { var k = normH(u.unit); if (u.status === 'جاهز') m[k] = true; else if (u.status === 'غير جاهز') m[k] = false; });
-    SHEET_RDY = m; SHEET_AT = d.source || null; bump(); scheduleRender();
-  }).catch(function () {});
+  return fetch(SHEET_CSV_URL + (SHEET_CSV_URL.indexOf('?') >= 0 ? '&' : '?') + 't=' + Date.now(), { cache: 'no-store' })
+    .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.text(); })
+    .then(function (t) { var m = parseWeeklyCsv(t); if (!Object.keys(m).length) throw new Error('empty'); return { m: m, src: 'الشيت الأسبوعي (مباشر)' }; })
+    .catch(function () {
+      return fetch('readiness.json?t=' + Date.now(), { cache: 'no-store' }).then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }).then(function (d) {
+        var m = {}; (d.units || []).forEach(function (u) { var k = normH(u.unit); if (u.status === 'جاهز') m[k] = true; else if (u.status === 'غير جاهز') m[k] = false; });
+        return { m: m, src: 'readiness.json' };
+      });
+    })
+    .then(function (x) { SHEET_RDY = x.m; SHEET_AT = x.src; bump(); scheduleRender(); })
+    .catch(function () {});
 }
 function readyMap() { return SHEET_RDY || {}; }
 function readyState(unit) { var v = readyMap()[normH(unit)]; return v === undefined ? null : v; }
@@ -673,9 +709,8 @@ function houseCardHTML(r) {
   if (r.inWS) {
     var rs = readyState(r.houseNo), rd = rs === true, rn = rs === false;
     h += '<div><div class="row" style="justify-content:space-between;margin-bottom:8px"><b>موقف الدار</b><span class="muted" style="font-size:13px">' + esc(rd ? '' : overdueText(r.deliveryDate).replace(' — ', '')) + '</span></div>' +
-      '<div class="readyseg" role="radiogroup" aria-label="موقف الدار (من الشيت)"><button disabled role="radio" aria-checked="' + rd + '" class="r' + (rd ? ' on' : '') + '">✅ جاهز</button>' +
-      '<button disabled role="radio" aria-checked="' + rn + '" class="n' + (rn ? ' on' : '') + '">⛔ غير جاهز</button></div>' +
-      '<small class="muted" style="display:block;margin-top:6px">' + (rs === null ? 'بدون حالة بالشيت الأسبوعي' : 'المصدر: الشيت الأسبوعي') + '</small></div>';
+      '<div class="pill ' + (rd ? 'p-ready' : rn ? 'p-not' : '') + '" style="font-size:15px;padding:10px 14px;display:inline-block" aria-label="موقف الدار (من الشيت)">' + (rd ? '✅ جاهز' : rn ? '⛔ غير جاهز' : '— بدون حالة') + '</div>' +
+      '<small class="muted" style="display:block;margin-top:6px">' + (rs === null ? 'بدون حالة بالشيت الأسبوعي' : 'المصدر: الشيت الأسبوعي (للعرض فقط)') + '</small></div>';
   }
   h += '<dl class="kv">' +
     kv('القطاع', r.sector) + kv('الجهة المنفذة / المقاول', execLabel(r.executionType, r.contractor)) +
