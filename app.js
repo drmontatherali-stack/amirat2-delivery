@@ -148,8 +148,17 @@ function D() { return S.db || {}; }
 var MEMO = {}, MEMO_T = 0;
 function bump() { MEMO = {}; MEMO_T = Date.now(); }
 function memo(k, f) { if (Date.now() - MEMO_T > 60000) bump(); var v = MEMO[k]; if (v === undefined) v = MEMO[k] = f(); return v; }
-function readyMap() { return memo('ready', function () { var m = {}, r = D().readyMap || {}; ckeys(r).forEach(function (k) { var c = normH(dec(k)); if (!(c in m)) m[c] = r[k]; }); return m; }); }
-function isReady(unit) { return !!readyMap()[normH(unit)]; }
+// الجهوزية: المصدر الوحيد هو الشيت الأسبوعي (readiness.json) — الدور بدون حالة بالشيت تبقى فاضية
+var SHEET_RDY = null, SHEET_AT = null;
+function loadSheetReady() {
+  return fetch('readiness.json?t=' + Date.now(), { cache: 'no-store' }).then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }).then(function (d) {
+    var m = {}; (d.units || []).forEach(function (u) { var k = normH(u.unit); if (u.status === 'جاهز') m[k] = true; else if (u.status === 'غير جاهز') m[k] = false; });
+    SHEET_RDY = m; SHEET_AT = d.source || null; bump(); scheduleRender();
+  }).catch(function () {});
+}
+function readyMap() { return SHEET_RDY || {}; }
+function readyState(unit) { var v = readyMap()[normH(unit)]; return v === undefined ? null : v; }
+function isReady(unit) { return readyState(unit) === true; }
 function oldRecs() { return memo('old', function () { return toArr(D().oldRecords); }).slice(); }
 function reviewOf(unit) { var m = memo('oldIdx', function () { var o = {}; oldRecs().forEach(function (r) { var k = normH(r.houseNo); if (!o[k]) o[k] = r; }); return o; }); return m[normH(unit)] || null; }
 function isDeliveredRec(r) { return !!(r && (r.alreadyDelivered || r.status === 'مستلم')); }
@@ -583,14 +592,7 @@ function newHouseMsg(u) {
 }
 
 /* ================= العمليات على البيانات ================= */
-function toggleReady(unit, val) {
-  var k = normH(unit), cur = isReady(unit), v = (typeof val === 'boolean') ? val : !cur;
-  if (v === cur) return;
-  var upd = {}; upd[enc(k)] = v;
-  W('update', ROOT + '/readyMap', upd);
-  logActivity(unit, v ? 'بدّل حالة الدار إلى جاهز' : 'بدّل حالة الدار إلى غير جاهز');
-  scheduleRender();
-}
+function toggleReady() { toast('الجهوزية تنحدث من الشيت الأسبوعي فقط', true); }
 function saveRecFields(id, fields) { W('update', ROOT + '/oldRecords/' + id, fields); }
 function deleteRecDB(id) { W('remove', ROOT + '/oldRecords/' + id); }
 function dismissHouse(unit) { W('set', ROOT + '/dismissed/' + enc(normH(unit)), true); }
@@ -669,10 +671,11 @@ function houseCardHTML(r) {
     '<small>' + esc(r.sector || '-') + ' · ' + esc(execLabel(r.executionType, r.contractor) || '-') + '</small></div>' +
     '<button class="btn sm" style="background:rgba(255,255,255,.12);color:#fff;border-color:transparent" data-act="loadLog" data-h="' + esc(r.houseNo) + '">📜 سجل الحركات</button></header><div class="bd">';
   if (r.inWS) {
-    var rd = isReady(r.houseNo);
+    var rs = readyState(r.houseNo), rd = rs === true, rn = rs === false;
     h += '<div><div class="row" style="justify-content:space-between;margin-bottom:8px"><b>موقف الدار</b><span class="muted" style="font-size:13px">' + esc(rd ? '' : overdueText(r.deliveryDate).replace(' — ', '')) + '</span></div>' +
-      '<div class="readyseg" role="radiogroup" aria-label="موقف الدار"><button role="radio" aria-checked="' + rd + '" class="r' + (rd ? ' on' : '') + '" data-act="setReady" data-h="' + esc(r.houseNo) + '" data-v="1">✅ جاهز</button>' +
-      '<button role="radio" aria-checked="' + (!rd) + '" class="n' + (!rd ? ' on' : '') + '" data-act="setReady" data-h="' + esc(r.houseNo) + '" data-v="0">⛔ غير جاهز</button></div></div>';
+      '<div class="readyseg" role="radiogroup" aria-label="موقف الدار (من الشيت)"><button disabled role="radio" aria-checked="' + rd + '" class="r' + (rd ? ' on' : '') + '">✅ جاهز</button>' +
+      '<button disabled role="radio" aria-checked="' + rn + '" class="n' + (rn ? ' on' : '') + '">⛔ غير جاهز</button></div>' +
+      '<small class="muted" style="display:block;margin-top:6px">' + (rs === null ? 'بدون حالة بالشيت الأسبوعي' : 'المصدر: الشيت الأسبوعي') + '</small></div>';
   }
   h += '<dl class="kv">' +
     kv('القطاع', r.sector) + kv('الجهة المنفذة / المقاول', execLabel(r.executionType, r.contractor)) +
@@ -2169,6 +2172,7 @@ function start() {
 }
 (function boot() {
   applyMode(); setInterval(applyMode, 5 * 60 * 1000);
+  loadSheetReady(); setInterval(loadSheetReady, 5 * 60 * 1000);
   if (!initFirebase()) { renderLogin(); return; }
   auth.onAuthStateChanged(function (fu) {
     if (started) { if (!fu) location.reload(); return; }
